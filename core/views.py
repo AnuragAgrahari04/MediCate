@@ -106,7 +106,13 @@ def check_disease(request):
         if len(selected) < 2:
             messages.warning(request, 'Please select at least 2 symptoms.')
         else:
-            predictions = predict_disease(selected, top_n=5)
+            try:
+                predictions = predict_disease(selected, top_n=5)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).exception('predict_disease failed: %s', exc)
+                messages.error(request, 'Unable to analyse symptoms right now. Please try again.')
+                predictions = []
             if predictions:
                 top_disease, top_conf = predictions[0]
                 specialist  = DISEASE_SPECIALIST.get(top_disease, 'General Physician')

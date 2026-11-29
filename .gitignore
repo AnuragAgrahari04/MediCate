@@ -76,3 +76,4 @@ static/mendio_demo.mp4
 *.mov
 *.avi
 *.pkl
+!ml/model.pkl

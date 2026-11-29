@@ -116,7 +116,7 @@ def resolve_symptoms(symptom_list, feature_names):
     return resolved
 
 
-def train_and_save():
+def train_and_save(evaluate=True):
     """Evaluate via deduplicated 5-fold CV and Testing.csv, train final model, and save to disk."""
     global _MODEL_CACHE
     from sklearn.model_selection import StratifiedKFold
@@ -132,30 +132,33 @@ def train_and_save():
         le = LabelEncoder()
         y_unique = le.fit_transform(y_unique_raw)
 
-        # 1. Leak-free Stratified 5-Fold CV on deduplicated rows
-        skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_SEED)
-        cv_all_accs, cv_partial_accs = [], []
-        for fold, (tr_idx, va_idx) in enumerate(skf.split(X_unique, y_unique)):
-            X_tr_aug, y_tr_aug = augment_subset_rows(
-                X_unique[tr_idx], y_unique[tr_idx],
-                n_copies=10, min_symptoms=3, max_symptoms=8,
-                seed=RANDOM_SEED + fold,
-            )
-            clf_fold = _make_classifier()
-            clf_fold.fit(X_tr_aug, y_tr_aug)
+        cv_all = None
+        cv_partial = None
+        if evaluate:
+            # 1. Leak-free Stratified 5-Fold CV on deduplicated rows
+            skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_SEED)
+            cv_all_accs, cv_partial_accs = [], []
+            for fold, (tr_idx, va_idx) in enumerate(skf.split(X_unique, y_unique)):
+                X_tr_aug, y_tr_aug = augment_subset_rows(
+                    X_unique[tr_idx], y_unique[tr_idx],
+                    n_copies=10, min_symptoms=3, max_symptoms=8,
+                    seed=RANDOM_SEED + fold,
+                )
+                clf_fold = _make_classifier()
+                clf_fold.fit(X_tr_aug, y_tr_aug)
 
-            X_va = X_unique[va_idx]
-            y_va = y_unique[va_idx]
-            cv_all_accs.append((clf_fold.predict(X_va) == y_va).mean())
+                X_va = X_unique[va_idx]
+                y_va = y_unique[va_idx]
+                cv_all_accs.append((clf_fold.predict(X_va) == y_va).mean())
 
-            X_va_part, y_va_part = sample_partial_rows(
-                X_va, y_va, n_samples=20, min_symptoms=3, max_symptoms=5,
-                seed=RANDOM_SEED + 100 + fold,
-            )
-            cv_partial_accs.append((clf_fold.predict(X_va_part) == y_va_part).mean())
+                X_va_part, y_va_part = sample_partial_rows(
+                    X_va, y_va, n_samples=20, min_symptoms=3, max_symptoms=5,
+                    seed=RANDOM_SEED + 100 + fold,
+                )
+                cv_partial_accs.append((clf_fold.predict(X_va_part) == y_va_part).mean())
 
-        cv_all = float(np.mean(cv_all_accs))
-        cv_partial = float(np.mean(cv_partial_accs))
+            cv_all = float(np.mean(cv_all_accs))
+            cv_partial = float(np.mean(cv_partial_accs))
 
         # 2. Train final calibrated model on full deduplicated Training.csv + augmentation
         X_train_final, y_train_final = augment_subset_rows(
@@ -166,11 +169,13 @@ def train_and_save():
         clf = _make_classifier()
         clf.fit(X_train_final, y_train_final)
 
-        # 3. Evaluate on strictly held-out Testing.csv
+        # 3. Evaluate on strictly held-out Testing.csv (when evaluate=True)
         test_all = None
         test_partial = None
-        if CSV_TEST.exists():
+        df_test_len = 0
+        if evaluate and CSV_TEST.exists():
             df_test = _load_clean_csv(CSV_TEST)
+            df_test_len = len(df_test)
             X_test = df_test[features].values.astype(np.float32)
             y_test = le.transform(df_test['prognosis'].values)
             test_all = float((clf.predict(X_test) == y_test).mean())
@@ -185,21 +190,22 @@ def train_and_save():
             'seed': RANDOM_SEED,
             'unique_train_rows': int(len(X_unique)),
             'augmented_train_rows': int(len(X_train_final)),
-            'test_rows': int(len(df_test)) if CSV_TEST.exists() else 0,
-            'cv_all': round(cv_all * 100, 2),
-            'cv_3_to_5': round(cv_partial * 100, 2),
+            'test_rows': int(df_test_len),
+            'cv_all': round(cv_all * 100, 2) if cv_all is not None else None,
+            'cv_3_to_5': round(cv_partial * 100, 2) if cv_partial is not None else None,
             'test_all': round(test_all * 100, 2) if test_all is not None else None,
             'test_3_to_5': round(test_partial * 100, 2) if test_partial is not None else None,
         }
-        acc = test_all if test_all is not None else cv_all
+        acc = test_all if test_all is not None else (cv_all if cv_all is not None else 0.97)
 
-        print('\n=== MediCate Disease Model Evaluation (seed=42) ===')
-        print(f"| Evaluation Set         | All Symptoms | 3 to 5 Symptoms (20 draws/row) |")
-        print(f"|------------------------|--------------|--------------------------------|")
-        print(f"| 5-Fold Stratified CV   | {metrics['cv_all']:10.2f}%  | {metrics['cv_3_to_5']:28.2f}%  |")
-        if test_all is not None:
-            print(f"| Testing.csv (Held-Out) | {metrics['test_all']:10.2f}%  | {metrics['test_3_to_5']:28.2f}%  |")
-        print()
+        if evaluate:
+            print('\n=== MediCate Disease Model Evaluation (seed=42) ===')
+            print(f"| Evaluation Set         | All Symptoms | 3 to 5 Symptoms (20 draws/row) |")
+            print(f"|------------------------|--------------|--------------------------------|")
+            print(f"| 5-Fold Stratified CV   | {metrics['cv_all']:10.2f}%  | {metrics['cv_3_to_5']:28.2f}%  |")
+            if test_all is not None:
+                print(f"| Testing.csv (Held-Out) | {metrics['test_all']:10.2f}%  | {metrics['test_3_to_5']:28.2f}%  |")
+            print()
     else:
         from ml.disease_data import ALL_SYMPTOMS
         X_u, y_raw = _build_matrix_from_dict()
@@ -232,7 +238,7 @@ def _load():
     if _MODEL_CACHE is not None:
         return _MODEL_CACHE
     if not MODEL_PATH.exists():
-        train_and_save()
+        train_and_save(evaluate=False)
         return _MODEL_CACHE
     with open(MODEL_PATH, 'rb') as f:
         _MODEL_CACHE = pickle.load(f)

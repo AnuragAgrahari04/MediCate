@@ -829,13 +829,16 @@
     <form method="POST" id="symptomForm">
       {% csrf_token %}
       <input type="hidden" name="remedy_lang" id="remedyLangInput" value="en">
+      <div id="hiddenSymptoms">
+        {% for sym in selected %}
+        <input type="hidden" name="symptoms" value="{{ sym }}">
+        {% endfor %}
+      </div>
       <div class="symptom-grid-nb" id="symptomGrid">
         {% for sym in symptoms %}
         <button type="button" class="sym-btn-nb {% if sym in selected %}selected{% endif %}"
           data-sym="{{ sym }}" onclick="toggleSymptom(this)">
           {% if sym in selected %}✓ {% endif %}{{ sym|cut:'_' | title }}
-          <input type="checkbox" name="symptoms" value="{{ sym }}"
-            {% if sym in selected %}checked{% endif %} style="display:none;">
         </button>
         {% endfor %}
       </div>
@@ -891,15 +894,29 @@ function updateUI() {
     </span>`;
   });
   
+  // Rebuild hidden form inputs (keeps checkboxes outside <button> tags for 100% browser compatibility)
+  const hiddenWrap = document.getElementById('hiddenSymptoms');
+  if (hiddenWrap) {
+    hiddenWrap.innerHTML = '';
+    selected.forEach(sym => {
+      const inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = 'symptoms';
+      inp.value = sym;
+      hiddenWrap.appendChild(inp);
+    });
+  }
+
   // Sync grid buttons
   document.querySelectorAll('.sym-btn-nb').forEach(btn => {
     const s = btn.dataset.sym;
+    const label = s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
     if (selected.has(s)) {
       btn.classList.add('selected');
-      btn.innerHTML = `✓ ${s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}<input type="checkbox" name="symptoms" value="${s}" checked style="display:none;">`;
+      btn.textContent = `✓ ${label}`;
     } else {
       btn.classList.remove('selected');
-      btn.innerHTML = `${s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}<input type="checkbox" name="symptoms" value="${s}" style="display:none;">`;
+      btn.textContent = label;
     }
   });
 }
@@ -1053,12 +1070,33 @@ async function switchRemedyLang(lang) {
   {% endif %}
 })();
 
-// Submit button loader
+// Submit button loader & bfcache / timeout recovery
+const PREDICT_BTN_DEFAULT = 'Predict Disease';
+let submitResetTimer = null;
+
+function resetPredictButton() {
+  if (submitResetTimer) {
+    clearTimeout(submitResetTimer);
+    submitResetTimer = null;
+  }
+  const btn = document.getElementById('predictBtn');
+  if (btn) {
+    btn.innerHTML = PREDICT_BTN_DEFAULT;
+    btn.disabled = selected.size < 2;
+  }
+}
+
+window.addEventListener('pageshow', resetPredictButton);
+
 document.getElementById('symptomForm').addEventListener('submit', function(e) {
   if (selected.size < 2) { e.preventDefault(); return; }
   const btn = document.getElementById('predictBtn');
   btn.innerHTML = '<span class="spinner" style="border-color:rgba(255,255,255,0.3);border-top-color:#fff;width:16px;height:16px;margin-right:8px;"></span> Analysing…';
-  btn.disabled = true;
+  setTimeout(() => { btn.disabled = true; }, 0);
+  submitResetTimer = setTimeout(() => {
+    resetPredictButton();
+    alert('The server is taking longer than expected. Please click Predict Disease again.');
+  }, 45000);
 });
 </script>
 {% endblock %}
